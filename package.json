@@ -1,0 +1,11 @@
+{
+  "name": "tidal-umber",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "sweep": "node sweep/run.js",
+    "add-boards": "node sweep/add-boards.js",
+    "test": "node --test \"test/*.test.js\""
+  }
+}
