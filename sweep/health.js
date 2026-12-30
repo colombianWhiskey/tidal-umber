@@ -24,7 +24,10 @@ export function isParked(health, key, now) {
   return (health[key] ?? 0) > now;
 }
 
+// Boards answer "not found" or "empty" by mistake now and then, so the first miss
+// only leaves an entry (not parked) and the next one parks. A dead board keeps its
+// entry, so it parks again on its first miss after the days run out.
 export function recordBoard(health, key, outcome, now) {
   if (outcome === 'ok') delete health[key];
-  else if (PARK_DAYS[outcome]) health[key] = now + PARK_DAYS[outcome] * DAY;
+  else if (PARK_DAYS[outcome]) health[key] = key in health ? now + PARK_DAYS[outcome] * DAY : now;
 }

@@ -44,7 +44,9 @@ test('sweep: C2 rows from two ATSs, counts and health per outcome, bad postings 
     assert.equal(j.id, `${j.ats}:${j.slug}:${j.externalId}`);
     assert.ok(!('html' in j) && !('description' in j));
   }
-  assert.deepEqual(health, { 'greenhouse:empty': 1000 + 3 * DAY, 'greenhouse:gone': 1000 + 7 * DAY });
+  assert.deepEqual(health, { 'greenhouse:empty': 1000, 'greenhouse:gone': 1000 });
+  await sweep({ boards, http, health, now: () => 2000 });
+  assert.deepEqual(health, { 'greenhouse:empty': 2000 + 3 * DAY, 'greenhouse:gone': 2000 + 7 * DAY });
 });
 
 test('sweep: a deadline in the past reads no board', async () => {
