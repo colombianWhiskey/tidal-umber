@@ -347,6 +347,14 @@ test('never throws: null response, response without text(), invalid URL', async 
   assert.equal(fetch.calls.length, 0);
 });
 
+test('forgetNotFound: a URL that said 404 is asked again', async () => {
+  const fetch = scripted([response(404), response(200, { a: 1 })]);
+  const http = createHttpClient({ fetch, sleep: fakeSleep() });
+  assert.equal((await http.getJson(URL1)).reason, 'not_found');
+  http.forgetNotFound();
+  assert.deepEqual((await http.getJson(URL1)).data, { a: 1 });
+});
+
 test('stats counts requests, retries, notFound and per-host requests', async () => {
   const fetch = scripted([response(500), response(200, { a: 1 }), response(404), response(200, { b: 1 })]);
   const { http } = client(fetch);

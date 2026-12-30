@@ -4,7 +4,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ATS_IDS } from './detect.js';
 import { createHttpClient } from './http.js';
 import { loadBoards } from './boards.js';
-import { loadHealth, saveHealth, isParked, recordBoard } from './health.js';
+import { loadHealth, saveHealth, isMiss, isParked, recordBoard } from './health.js';
 import { SOURCES } from './sources/index.js';
 import { toJob, dedupe } from './jobs.js';
 import { writeIndex } from './shards.js';
@@ -14,6 +14,7 @@ const ROOT = resolve(fileURLToPath(import.meta.url), '..', '..');
 const CACHE_DIR = resolve(ROOT, 'sweep', '.cache');
 // http.js allows 2 requests in flight per host; the extra workers keep those slots busy while others parse or wait out a back-off.
 const WORKERS_PER_ATS = 4;
+const STAT = { ok: 'ok', empty: 'empty', not_found: 'notFound' }; // anything else counts as failed
 const USAGE = 'usage: npm run sweep -- [--limit N] [--ats greenhouse,lever,ashby] [--budget-minutes 40] [--out dir]';
 
 export function parseCli(argv) {
@@ -45,45 +46,66 @@ export async function sweep({ boards, http, health, deadline = Infinity, now = D
   const queues = {};
   for (const b of boards) (queues[b.ats] ??= []).push(b);
 
+  const missed = [];
+
+  async function readBoard(ats, slug, s) {
+    const res = await SOURCES[ats].fetchBoard(http, slug);
+    if (!res.ok) return res.reason;
+    for (const p of res.postings) {
+      try {
+        const n = SOURCES[ats].normalize(p);
+        const job = n && toJob(ats, slug, n);
+        if (!n) s.unusable += 1;
+        else if (!job) s.notEnglish += 1;
+        else {
+          jobs.push(job);
+          s.postings += 1;
+        }
+      } catch {
+        s.unusable += 1;
+      }
+    }
+    return res.postings.length ? 'ok' : 'empty';
+  }
+
   async function worker(ats, queue, s, started) {
     while (queue.length && now() < deadline) {
       const { slug } = queue.shift();
-      const res = await SOURCES[ats].fetchBoard(http, slug);
+      const key = `${ats}:${slug}`;
+      const outcome = await readBoard(ats, slug, s);
       s.boards += 1;
-      let outcome;
-      if (res.ok) {
-        outcome = res.postings.length ? 'ok' : 'empty';
-        s[outcome] += 1;
-        for (const p of res.postings) {
-          try {
-            const n = SOURCES[ats].normalize(p);
-            const job = n && toJob(ats, slug, n);
-            if (!n) s.unusable += 1;
-            else if (!job) s.notEnglish += 1;
-            else {
-              jobs.push(job);
-              s.postings += 1;
-            }
-          } catch {
-            s.unusable += 1;
-          }
-        }
-      } else {
-        outcome = res.reason;
-        s[res.reason === 'not_found' ? 'notFound' : 'failed'] += 1;
-      }
-      recordBoard(health, `${ats}:${slug}`, outcome, now());
+      s[STAT[outcome] ?? 'failed'] += 1;
+      // No entry means the board was fine last time, so this miss may be a mistake.
+      if (isMiss(outcome) && !(key in health)) missed.push({ ats, slug, key, outcome });
+      recordBoard(health, key, outcome, now());
       s.ms = now() - started;
       read += 1;
       if (read % 500 === 0) log.info(`read ${read} of ${total} boards, ${jobs.length} jobs so far`);
     }
   }
 
+  // The index is rebuilt every night, so one mistaken answer would drop a company for a day.
+  // A second miss here is not recorded: only a miss on another night parks the board.
+  async function recheck() {
+    while (missed.length && now() < deadline) {
+      const { ats, slug, key, outcome } = missed.shift();
+      const s = stats[ats];
+      s.rechecked += 1;
+      if (await readBoard(ats, slug, s) !== 'ok') continue;
+      s.recovered += 1;
+      s.ok += 1;
+      s[STAT[outcome]] -= 1;
+      recordBoard(health, key, 'ok', now());
+    }
+  }
+
   await Promise.all(Object.entries(queues).flatMap(([ats, queue]) => {
-    const s = stats[ats] = { boards: 0, ok: 0, empty: 0, notFound: 0, failed: 0, postings: 0, unusable: 0, notEnglish: 0, ms: 0 };
+    const s = stats[ats] = { boards: 0, ok: 0, empty: 0, notFound: 0, failed: 0, postings: 0, unusable: 0, notEnglish: 0, rechecked: 0, recovered: 0, ms: 0 };
     const started = now();
     return Array.from({ length: WORKERS_PER_ATS }, () => worker(ats, queue, s, started));
   }));
+  http.forgetNotFound();
+  await Promise.all(Array.from({ length: WORKERS_PER_ATS * Object.keys(queues).length }, recheck));
   return { jobs, stats };
 }
 
@@ -121,7 +143,7 @@ async function main() {
     });
 
     for (const [ats, s] of rows) {
-      log.info(`${ats}: boards ${s.boards}, ok ${s.ok}, empty ${s.empty}, notFound ${s.notFound}, failed ${s.failed}, postings ${s.postings}, unusable ${s.unusable}, notEnglish ${s.notEnglish}, ${(s.ms / 1000).toFixed(1)} s${s.boards ? `, ${(s.ms / s.boards).toFixed(0)} ms/board` : ''}`);
+      log.info(`${ats}: boards ${s.boards}, ok ${s.ok}, empty ${s.empty}, notFound ${s.notFound}, failed ${s.failed}, postings ${s.postings}, unusable ${s.unusable}, notEnglish ${s.notEnglish}, rechecked ${s.rechecked}, recovered ${s.recovered}, ${(s.ms / 1000).toFixed(1)} s${s.boards ? `, ${(s.ms / s.boards).toFixed(0)} ms/board` : ''}`);
     }
     const groups = Object.values(manifest.groups);
     const mb = groups.reduce((n, g) => n + g.bytes, 0) / 1e6;

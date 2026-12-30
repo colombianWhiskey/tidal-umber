@@ -5,7 +5,7 @@
  * the rules are about not being a bad neighbour: an honest User-Agent with a
  * contact URL, a small cap on concurrent requests per host and overall,
  * back-off on 429/5xx (honouring Retry-After), and never asking again for a
- * URL that already said 404.
+ * URL that already said 404, unless forgetNotFound() is called.
  *
  * getJson() never throws; callers branch on `ok` and `reason` instead. All
  * time and I/O (fetch, sleep, now) are injectable so tests run without a
@@ -50,7 +50,7 @@ function parseRetryAfter(value, now) {
 
 /**
  * @param {object} [options]
- * @returns {{ getJson(url: string): Promise<object>, stats(): object }}
+ * @returns {{ getJson(url: string): Promise<object>, forgetNotFound(): void, stats(): object }}
  */
 export function createHttpClient({
   fetch = globalThis.fetch,
@@ -197,5 +197,5 @@ export function createHttpClient({
     return { ...counts, byHost: { ...counts.byHost } };
   }
 
-  return { getJson, stats };
+  return { getJson, forgetNotFound: () => notFoundUrls.clear(), stats };
 }

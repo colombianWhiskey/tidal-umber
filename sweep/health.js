@@ -20,6 +20,8 @@ export function saveHealth(file, health) {
   fs.renameSync(tmp, file);
 }
 
+export const isMiss = (outcome) => outcome in PARK_DAYS;
+
 export function isParked(health, key, now) {
   return (health[key] ?? 0) > now;
 }

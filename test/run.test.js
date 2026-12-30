@@ -23,7 +23,7 @@ const responses = {
   [lv('spotify')]: { ok: true, data: spotify },
   [lv('busy')]: { ok: false, reason: 'rate_limited' },
 };
-const http = { getJson: async (url) => responses[url] ?? { ok: false, reason: 'not_found' }, stats: () => ({}) };
+const http = { getJson: async (url) => responses[url] ?? { ok: false, reason: 'not_found' }, forgetNotFound() {}, stats: () => ({}) };
 const boards = [['greenhouse', 'figma'], ['greenhouse', 'empty'], ['greenhouse', 'gone'], ['lever', 'spotify'], ['lever', 'busy']]
   .map(([ats, slug]) => ({ ats, slug }));
 const DAY = 24 * 60 * 60 * 1000;
@@ -47,6 +47,30 @@ test('sweep: C2 rows from two ATSs, counts and health per outcome, bad postings 
   assert.deepEqual(health, { 'greenhouse:empty': 1000, 'greenhouse:gone': 1000 });
   await sweep({ boards, http, health, now: () => 2000 });
   assert.deepEqual(health, { 'greenhouse:empty': 2000 + 3 * DAY, 'greenhouse:gone': 2000 + 7 * DAY });
+});
+
+test('sweep: a board that misses by mistake is read again the same night; known misses are not', async () => {
+  const asked = {};
+  const flaky = {
+    ...http,
+    getJson: async (url) => {
+      asked[url] = (asked[url] ?? 0) + 1;
+      if (asked[url] > 1) return http.getJson(url);
+      if (url === gh('figma')) return { ok: false, reason: 'not_found' };
+      if (url === lv('spotify')) return { ok: true, data: [] };
+      return http.getJson(url);
+    },
+  };
+  const health = { 'greenhouse:gone': 500 };
+  const { jobs, stats } = await sweep({ boards, http: flaky, health, now: () => 1000 });
+  const g = stats.greenhouse;
+  const l = stats.lever;
+  assert.deepEqual([g.boards, g.ok, g.empty, g.notFound, g.rechecked, g.recovered], [3, 1, 1, 1, 2, 1]);
+  assert.deepEqual([l.boards, l.ok, l.empty, l.failed, l.rechecked, l.recovered], [2, 1, 0, 1, 1, 1]);
+  assert.deepEqual([asked[gh('figma')], asked[gh('empty')], asked[gh('gone')], asked[lv('spotify')], asked[lv('busy')]], [2, 2, 1, 2, 1]);
+  assert.deepEqual([...new Set(jobs.map((j) => j.slug))].sort(), ['figma', 'spotify']);
+  assert.equal(new Set(jobs.map((j) => j.id)).size, jobs.length);
+  assert.deepEqual(health, { 'greenhouse:empty': 1000, 'greenhouse:gone': 1000 + 7 * DAY });
 });
 
 test('sweep: a deadline in the past reads no board', async () => {
